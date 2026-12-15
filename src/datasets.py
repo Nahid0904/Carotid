@@ -47,7 +47,10 @@ def load_cubs(row):
 def load_ar_plaqsegm1(row):
     x=_to_2d_grayscale(read_image(row.image)[0])
     x=normalize_image(x)
-    y=(read_array(row.wall_mask)>0).astype(np.int64)
+    m=np.squeeze(read_array(row.wall_mask))
+    if m.ndim==3:
+        m=m[...,:3].max(axis=-1)
+    y=(m>0).astype(np.int64)
     if y.shape!=x.shape: raise ValueError(f"Ar-PlaqSegm1 image/mask shape mismatch: {x.shape} vs {y.shape}")
     return x[None],y[None],None
 
