@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Carotid CGBPE — Simple Ultrasound &amp; MRI Analyzer</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">
+        <svg viewBox="0 0 28 28" width="22" height="22" fill="none">
+          <rect x="2" y="2" width="24" height="24" rx="7" stroke="#22d3ee" stroke-width="2"/>
+          <path d="M6 15c4-3 12-3 16 0" stroke="#22d3ee" stroke-width="2" stroke-linecap="round"/>
+          <path d="M6 19c4-3 12-3 16 0" stroke="#10e0b2" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">Carotid CGBPE</div>
+        <div class="brand-sub">Simple Vessel Wall &amp; Boundary Analyzer</div>
+      </div>
+    </div>
+
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="analyze">Analyze Image</button>
+      <button class="nav-tab" data-tab="pipeline">Train &amp; Benchmark</button>
+    </nav>
+
+    <div class="status-pill" id="env-pill">Loading...</div>
+  </header>
+
+  <main class="container">
+    <!-- TAB 1: SIMPLE IMAGE UPLOAD & ANALYZE -->
+    <section class="tab-view active" id="tab-analyze">
+      <div class="analyze-layout">
+        <aside class="card input-card">
+          <h2>1. Choose Image</h2>
+
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="file-input" accept=".png,.jpg,.jpeg,.tif,.tiff,.bmp" hidden />
+            <div class="drop-icon">↑</div>
+            <div class="drop-title">Drop carotid image here</div>
+            <div class="drop-sub">or <span class="link-like">browse from computer</span> (PNG, JPG, TIFF)</div>
+            <div class="file-chosen hidden" id="file-chosen"></div>
+          </div>
+
+          <div class="divider"><span>or try a dataset sample</span></div>
+
+          <label>Dataset
+            <select id="sample-dataset">
+              <option value="cubs">CUBS 2D Ultrasound (2,176)</option>
+              <option value="segthy">SegThy 3D Carotid MRI (14)</option>
+              <option value="ar_plaqsegm1">Ar-PlaqSegm1 Plaque (541)</option>
+            </select>
+          </label>
+
+          <label>Sample Case
+            <select id="sample-case"></select>
+          </label>
+
+          <label class="hidden" id="slice-wrap">MRI Slice: <strong id="slice-val">0</strong>
+            <input type="range" id="slice-slider" min="0" max="79" value="40" />
+          </label>
+
+          <div class="divider"><span>model settings</span></div>
+
+          <label>Trained Model (optional)
+            <select id="model-ckpt">
+              <option value="">No model — CGBPE Enhancement Only</option>
+            </select>
+          </label>
+
+          <button class="btn primary full" id="analyze-btn">Analyze Image</button>
+
+          <div class="toggle-group">
+            <label class="check"><input type="checkbox" id="show-gt" checked /> Show Ground Truth (for dataset samples)</label>
+            <label class="check"><input type="checkbox" id="show-contours" checked /> Show LI / MA Contours (CUBS)</label>
+          </div>
+        </aside>
+
+        <div class="results-col">
+          <div class="summary-strip">
+            <div class="mini-stat">
+              <div class="mini-k">Active Input</div>
+              <div class="mini-v" id="st-name">—</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-k">Image Size</div>
+              <div class="mini-v" id="st-size">—</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-k">Noise / Smoothing</div>
+              <div class="mini-v" id="st-cgbpe">—</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-k">Segmentation</div>
+              <div class="mini-v" id="st-seg">—</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>2. Visual Outputs</h2>
+                <p class="hint">Compare the original scan, dynamic CGBPE edge enhancement, uncertainty focus, and vessel segmentation.</p>
+              </div>
+              <div class="btn-row">
+                <button class="btn ghost small" id="dl-enhanced">Download Enhanced</button>
+                <button class="btn ghost small" id="dl-pred">Download Segmentation</button>
+                <button class="btn primary small" id="dl-grid">Download 4-Panel PNG</button>
+              </div>
+            </div>
+
+            <div class="grid-2x2">
+              <div class="panel-box">
+                <div class="panel-title">
+                  <span>Original Image</span>
+                  <span class="badge" id="b-orig">Input</span>
+                </div>
+                <canvas id="c-orig"></canvas>
+              </div>
+
+              <div class="panel-box">
+                <div class="panel-title">
+                  <span>CGBPE Edge-Enhanced</span>
+                  <span class="badge teal" id="b-enh">Adaptive Diffusion</span>
+                </div>
+                <canvas id="c-enh"></canvas>
+              </div>
+
+              <div class="panel-box">
+                <div class="panel-title">
+                  <span>Boundary Focus Map</span>
+                  <span class="badge amber" id="b-band">Uncertain Edges</span>
+                </div>
+                <canvas id="c-band"></canvas>
+              </div>
+
+              <div class="panel-box">
+                <div class="panel-title">
+                  <span>Segmentation Output</span>
+                  <select id="seg-layer" class="tiny-select">
+                    <option value="cgbpe_png">Dynamic CGBPE</option>
+                    <option value="combo_png">TV + Dynamic CGBPE</option>
+                    <option value="baseline_png">Baseline U-Net</option>
+                    <option value="tv_png">TV Smoothing</option>
+                  </select>
+                </div>
+                <canvas id="c-seg"></canvas>
+                <div class="no-model-note hidden" id="no-model-note">
+                  No trained model selected yet — showing edge-enhancement preview. Train a model in <strong>Train &amp; Benchmark</strong> to see predicted vessel masks.
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card hidden" id="metrics-card">
+            <div class="card-head">
+              <h3>Accuracy Metrics (vs. Ground Truth)</h3>
+              <button class="btn ghost small" id="dl-json">Download Report JSON</button>
+            </div>
+            <div class="table-wrap">
+              <table id="metrics-table">
+                <thead>
+                  <tr>
+                    <th>Method</th>
+                    <th>Dice ↑</th>
+                    <th>IoU ↑</th>
+                    <th>ASSD ↓</th>
+                    <th>HD95 ↓</th>
+                    <th>Surface Dice @ 1mm ↑</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: SIMPLE 3-STEP TRAIN & BENCHMARK -->
+    <section class="tab-view" id="tab-pipeline">
+      <div class="steps-3">
+        <div class="card">
+          <div class="step-badge">Step 1</div>
+          <h3>Prepare Splits</h3>
+          <p class="hint">Split subjects safely into Train / Val / Test so the same patient never appears in both train and test.</p>
+          <label>Dataset
+            <select id="pl-dataset">
+              <option value="cubs">CUBS 2D (2,176 images)</option>
+              <option value="segthy">SegThy 3D MRI (14 volumes)</option>
+            </select>
+          </label>
+          <label>Limit Subjects (0 = full dataset)
+            <input type="number" id="pl-max-subj" value="0" min="0" />
+          </label>
+          <button class="btn primary full" id="pl-split-btn">Create Train/Val/Test Split</button>
+          <div class="status-note hidden" id="pl-split-status"></div>
+        </div>
+
+        <div class="card">
+          <div class="step-badge">Step 2</div>
+          <h3>Train U-Net</h3>
+          <p class="hint">Train the baseline segmentation model. Saved checkpoints immediately appear in "Analyze Image".</p>
+          <div class="row-2">
+            <label>Epochs <input type="number" id="pl-epochs" value="25" min="1" max="300" /></label>
+            <label>Batch Size <input type="number" id="pl-batch" value="2" min="1" max="16" /></label>
+          </div>
+          <label>Run Folder <input type="text" id="pl-out" value="runs/cubs" /></label>
+          <div class="btn-row">
+            <button class="btn primary" id="pl-train-btn">Start Training</button>
+            <button class="btn danger" id="pl-stop-btn" disabled>Stop</button>
+          </div>
+          <div class="status-note" id="pl-train-status">Idle</div>
+        </div>
+
+        <div class="card">
+          <div class="step-badge">Step 3</div>
+          <h3>Benchmark Methods</h3>
+          <p class="hint">Evaluate Baseline, TV, Dynamic CGBPE, and TV+CGBPE across the test split.</p>
+          <label>Checkpoint
+            <select id="pl-ckpt"></select>
+          </label>
+          <button class="btn primary full" id="pl-cmp-btn">Run Test Comparison</button>
+          <div class="btn-row">
+            <select id="pl-cmp-select"></select>
+            <a class="btn ghost small hidden" id="pl-cmp-dl" download>CSV</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col mt-16">
+        <div class="card">
+          <h3>Training Progress &amp; Logs</h3>
+          <svg id="pl-chart" viewBox="0 0 560 190"></svg>
+          <pre class="console" id="pl-console">Ready.</pre>
+        </div>
+
+        <div class="card">
+          <h3>Test Comparison Summary</h3>
+          <div class="table-wrap">
+            <table id="pl-cmp-table">
+              <thead>
+                <tr>
+                  <th>Method</th>
+                  <th>Dice ↑</th>
+                  <th>IoU ↑</th>
+                  <th>ASSD ↓</th>
+                  <th>HD95 ↓</th>
+                </tr>
+              </thead>
+              <tbody><tr><td colspan="5" class="muted">Run a comparison or load a saved CSV above.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast-wrap" id="toasts"></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

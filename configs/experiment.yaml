@@ -1,0 +1,9 @@
+seed: 42
+cubs: {dimension: 2, classes: 2, target: LI/MA wall region}
+segthy: {dimension: 3, classes: 2, target: manually annotated carotid structure}
+cgbpe:
+  adaptive_per_case: true
+  entropy_threshold: quantile_of_boundary_entropy
+  enhancement_strength: estimated_noise_and_uncertainty
+  diffusion_iterations: estimated_noise_and_uncertainty
+  conductance: image_gradient_distribution

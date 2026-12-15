@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.zip
+*.pt
+*.pth
+runs/
+data/cubs/
+data/ar_plaqsegm1/
+data/segthy/
+data/*.csv
+!data/templates/*.csv
+.DS_Store
+Thumbs.db
