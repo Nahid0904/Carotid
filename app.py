@@ -28,12 +28,13 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.datasets import load_cubs, load_segthy
+from src.datasets import load_ar_plaqsegm1, load_cubs, load_segthy
+from src.engine import _predict_tta
 from src.io import read_array
 from src.metrics import binary_metrics
 from src.models import UNet
 from src.preprocess import is_open_x_polyline, normalize_image
-from src.refinement import dynamic_cgbpe, entropy, tv_probability_refine
+from src.refinement import clean_components, dynamic_cgbpe, entropy, run_cgbpe, tv_probability_refine
 
 UI_DIR = ROOT / "ui"
 EPOCH_RE = re.compile(r"epoch\s+(\d+)/(\d+)\s+loss=([0-9.eE+-]+)\s+val_dice=([0-9.eE+-]+)")
@@ -252,6 +253,18 @@ def get_overview() -> dict:
 def list_cases(dataset: str, query: str = "", split_filter: str = "", limit: int = 50, offset: int = 0) -> dict:
     q = query.strip().lower()
     if dataset == "ar_plaqsegm1":
+        split_csv = ROOT / "data" / "ar_plaqsegm1_split.csv"
+        manifest_csv = split_csv if split_csv.exists() else ROOT / "data" / "ar_plaqsegm1_manifest.csv"
+        if manifest_csv.exists():
+            df = pd.read_csv(manifest_csv)
+            if split_filter and "split" in df.columns:
+                df = df[df["split"].astype(str) == split_filter]
+            if q:
+                df = df[df["case_id"].astype(str).str.lower().str.contains(q, na=False)]
+            total = int(len(df))
+            sub = df.iloc[offset : offset + limit]
+            cases = [{"case_id": str(r["case_id"]), "subject_id": str(r["subject_id"]), "split": str(r.get("split", "")), "pixel_spacing_mm": ""} for _, r in sub.iterrows()]
+            return {"total": total, "cases": cases, "manifest": str(manifest_csv.relative_to(ROOT)).replace("\\", "/")}
         rows = []
         for sp in ("train", "test"):
             if split_filter and split_filter != sp:
@@ -272,6 +285,9 @@ def list_cases(dataset: str, query: str = "", split_filter: str = "", limit: int
     if dataset == "cubs":
         split_csv = ROOT / "data" / "cubs_split.csv"
         manifest_csv = split_csv if split_csv.exists() else ROOT / "data" / "cubs_manifest.csv"
+    elif dataset == "ar_plaqsegm1":
+        split_csv = ROOT / "data" / "ar_plaqsegm1_split.csv"
+        manifest_csv = split_csv if split_csv.exists() else ROOT / "data" / "ar_plaqsegm1_manifest.csv"
     else:
         split_csv = ROOT / "data" / "segthy_split.csv"
         manifest_csv = split_csv if split_csv.exists() else ROOT / "data" / "segthy_manifest.csv"
@@ -308,6 +324,9 @@ def _find_case_row(dataset: str, case_id: str) -> pd.Series:
     if dataset == "cubs":
         split_csv = ROOT / "data" / "cubs_split.csv"
         manifest_csv = split_csv if split_csv.exists() else ROOT / "data" / "cubs_manifest.csv"
+    elif dataset == "ar_plaqsegm1":
+        split_csv = ROOT / "data" / "ar_plaqsegm1_split.csv"
+        manifest_csv = split_csv if split_csv.exists() else ROOT / "data" / "ar_plaqsegm1_manifest.csv"
     else:
         split_csv = ROOT / "data" / "segthy_split.csv"
         manifest_csv = split_csv if split_csv.exists() else ROOT / "data" / "segthy_manifest.csv"
@@ -416,18 +435,54 @@ def preview_case(dataset: str, case_id: str, slice_idx: int = -1) -> dict:
     }
 
 
-def _load_model(checkpoint_path: str, task: str) -> tuple[UNet, torch.device]:
+def _load_model(checkpoint_path: str, task: str) -> tuple[UNet, torch.device, float, str]:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     p = _safe_path(checkpoint_path)
     key = str(p)
     if key not in _MODEL_CACHE:
         ck = torch.load(p, map_location=device, weights_only=False)
         ck_task = ck.get("task", task)
-        model = UNet(dim=2 if ck_task == "cubs" else 3).to(device)
+        dim = 2 if ck_task in ("cubs", "ar_plaqsegm1") else 3
+        base_ch = ck.get("base", 24 if dim == 2 else 16)
+        thr = float(ck.get("threshold", 0.5))
+        model = UNet(dim=dim, base=base_ch).to(device)
         model.load_state_dict(ck["model"])
         model.eval()
-        _MODEL_CACHE[key] = (model, ck_task)
-    return _MODEL_CACHE[key][0], device
+        _MODEL_CACHE[key] = (model, ck_task, thr)
+    model, ck_task, thr = _MODEL_CACHE[key]
+    return model, device, thr, ck_task
+
+
+def _run_all_methods(model: UNet, device: torch.device, img_np: np.ndarray, xt: torch.Tensor, thr: float = 0.5, task: str = "cubs"):
+    keep_k = 1 if task == "cubs" else 2
+    min_rel = 0.25 if task == "cubs" else 0.15
+    with torch.no_grad():
+        p_base = _predict_tta(model, xt)[0].cpu().numpy()
+    base_mask = clean_components(p_base[1] > thr, keep_k=keep_k, min_rel=min_rel)
+    p_tv = tv_probability_refine(p_base)
+    tv_mask = clean_components(p_tv[1] > thr, keep_k=keep_k, min_rel=min_rel)
+
+    enh, band_cgbpe, st_cgbpe = dynamic_cgbpe(img_np, p_base)
+    with torch.no_grad():
+        p_enh = _predict_tta(model, torch.from_numpy(enh[None, None]).float().to(device))[0].cpu().numpy()
+    p_cgbpe = p_base.copy()
+    if band_cgbpe.any():
+        ent1 = entropy(p_base)
+        ent2 = entropy(p_enh)
+        alpha = np.where(ent2[band_cgbpe] <= ent1[band_cgbpe], 0.85, 0.45).astype(np.float32)
+        p_cgbpe[:, band_cgbpe] = alpha[None, :] * p_enh[:, band_cgbpe] + (1.0 - alpha[None, :]) * p_base[:, band_cgbpe]
+        p_cgbpe /= np.maximum(p_cgbpe.sum(axis=0, keepdims=True), 1e-8)
+    cgbpe_mask = clean_components(p_cgbpe[1] > thr, keep_k=keep_k, min_rel=min_rel)
+
+    enh2, band2, _ = dynamic_cgbpe(img_np, p_tv)
+    with torch.no_grad():
+        p_enh2 = _predict_tta(model, torch.from_numpy(enh2[None, None]).float().to(device))[0].cpu().numpy()
+    p_combo = p_tv.copy()
+    if band2.any():
+        p_combo[:, band2] = 0.75 * p_enh2[:, band2] + 0.25 * p_tv[:, band2]
+        p_combo /= np.maximum(p_combo.sum(axis=0, keepdims=True), 1e-8)
+    combo_mask = clean_components(p_combo[1] > thr, keep_k=keep_k, min_rel=min_rel)
+    return base_mask, tv_mask, cgbpe_mask, combo_mask, entropy(p_base), band_cgbpe, enh, st_cgbpe
 
 
 def infer_case(payload: dict) -> dict:
@@ -436,12 +491,14 @@ def infer_case(payload: dict) -> dict:
     checkpoint = (payload.get("checkpoint") or "").strip()
     slice_idx = int(payload.get("slice_idx", -1))
 
-    if dataset not in ("cubs", "segthy"):
-        raise ValueError("Inference diagnostics support 'cubs' or 'segthy' cases.")
+    if dataset not in ("cubs", "ar_plaqsegm1", "segthy"):
+        raise ValueError("Inference diagnostics support 'cubs', 'ar_plaqsegm1', or 'segthy' cases.")
 
     row = _find_case_row(dataset, case_id)
     if dataset == "cubs":
         x, y, spacing = load_cubs(row)
+    elif dataset == "ar_plaqsegm1":
+        x, y, spacing = load_ar_plaqsegm1(row)
     else:
         x, y, spacing = load_segthy(row)
 
@@ -479,32 +536,9 @@ def infer_case(payload: dict) -> dict:
             },
         }
 
-    model, device = _load_model(checkpoint, dataset)
+    model, device, thr, ck_task = _load_model(checkpoint, dataset)
     xt = torch.from_numpy(x[None]).float().to(device)
-    with torch.no_grad():
-        p_base = torch.softmax(model(xt), 1)[0].cpu().numpy()
-
-    base_mask = p_base.argmax(0) > 0
-    p_tv = tv_probability_refine(p_base)
-    tv_mask = p_tv.argmax(0) > 0
-
-    enh, band_cgbpe, st_cgbpe = dynamic_cgbpe(img_np, p_base)
-    with torch.no_grad():
-        p_enh = torch.softmax(model(torch.from_numpy(enh[None, None]).float().to(device)), 1)[0].cpu().numpy()
-    p_cgbpe = p_base.copy()
-    p_cgbpe[:, band_cgbpe] = p_enh[:, band_cgbpe]
-    p_cgbpe /= np.maximum(p_cgbpe.sum(axis=0, keepdims=True), 1e-8)
-    cgbpe_mask = p_cgbpe.argmax(0) > 0
-
-    enh2, band2, st_combo = dynamic_cgbpe(img_np, p_tv)
-    with torch.no_grad():
-        p_enh2 = torch.softmax(model(torch.from_numpy(enh2[None, None]).float().to(device)), 1)[0].cpu().numpy()
-    p_combo = p_tv.copy()
-    p_combo[:, band2] = p_enh2[:, band2]
-    p_combo /= np.maximum(p_combo.sum(axis=0, keepdims=True), 1e-8)
-    combo_mask = p_combo.argmax(0) > 0
-
-    ent_map = entropy(p_base)
+    base_mask, tv_mask, cgbpe_mask, combo_mask, ent_map, band_cgbpe, enh, st_cgbpe = _run_all_methods(model, device, img_np, xt, thr=thr, task=ck_task)
 
     metrics = {}
     for name, msk in [
@@ -583,32 +617,9 @@ def upload_infer(payload: dict) -> dict:
             },
         }
 
-    model, device = _load_model(checkpoint, "cubs")
+    model, device, thr, ck_task = _load_model(checkpoint, "cubs")
     xt = torch.from_numpy(img_np[None, None]).float().to(device)
-    with torch.no_grad():
-        p_base = torch.softmax(model(xt), 1)[0].cpu().numpy()
-
-    base_mask = p_base.argmax(0) > 0
-    p_tv = tv_probability_refine(p_base)
-    tv_mask = p_tv.argmax(0) > 0
-
-    enh, band_cgbpe, st_cgbpe = dynamic_cgbpe(img_np, p_base)
-    with torch.no_grad():
-        p_enh = torch.softmax(model(torch.from_numpy(enh[None, None]).float().to(device)), 1)[0].cpu().numpy()
-    p_cgbpe = p_base.copy()
-    p_cgbpe[:, band_cgbpe] = p_enh[:, band_cgbpe]
-    p_cgbpe /= np.maximum(p_cgbpe.sum(axis=0, keepdims=True), 1e-8)
-    cgbpe_mask = p_cgbpe.argmax(0) > 0
-
-    enh2, band2, _ = dynamic_cgbpe(img_np, p_tv)
-    with torch.no_grad():
-        p_enh2 = torch.softmax(model(torch.from_numpy(enh2[None, None]).float().to(device)), 1)[0].cpu().numpy()
-    p_combo = p_tv.copy()
-    p_combo[:, band2] = p_enh2[:, band2]
-    p_combo /= np.maximum(p_combo.sum(axis=0, keepdims=True), 1e-8)
-    combo_mask = p_combo.argmax(0) > 0
-
-    ent_map = entropy(p_base)
+    base_mask, tv_mask, cgbpe_mask, combo_mask, ent_map, band_cgbpe, enh, st_cgbpe = _run_all_methods(model, device, img_np, xt, thr=thr, task=ck_task)
     return {
         "mode": "full_segmentation",
         "case_id": filename,

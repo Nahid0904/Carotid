@@ -44,6 +44,13 @@ def load_cubs(row):
         spacing = (px, px)
     return x[None],y.astype(np.int64)[None],spacing
 
+def load_ar_plaqsegm1(row):
+    x=_to_2d_grayscale(read_image(row.image)[0])
+    x=normalize_image(x)
+    y=(read_array(row.wall_mask)>0).astype(np.int64)
+    if y.shape!=x.shape: raise ValueError(f"Ar-PlaqSegm1 image/mask shape mismatch: {x.shape} vs {y.shape}")
+    return x[None],y[None],None
+
 def load_segthy(row):
     x,spacing,_=read_image(row.image); y,_,_=read_image(row.label)
     x=np.squeeze(x); y=np.squeeze(y)
@@ -72,7 +79,8 @@ class CarotidDataset(Dataset):
     def __getitem__(self,i):
         row=self.df.iloc[i]
         if self.task=="cubs": x,y,sp=load_cubs(row)
+        elif self.task=="ar_plaqsegm1": x,y,sp=load_ar_plaqsegm1(row)
         else: x,y,sp=load_segthy(row)
         if sp is None:
-            sp = (1.0, 1.0) if self.task == "cubs" else (1.0, 1.0, 1.0)
+            sp = (1.0, 1.0) if self.task in ("cubs", "ar_plaqsegm1") else (1.0, 1.0, 1.0)
         return torch.from_numpy(x),torch.from_numpy(y).long(),str(row.case_id),sp

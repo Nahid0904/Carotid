@@ -106,7 +106,11 @@ async function refreshOverview() {
     el.textContent = o.label;
     mSel.appendChild(el);
   }
+  const ds = document.getElementById("sample-dataset").value;
+  const targetTask = ds;
+  const match = ckptOpts.find((c) => c.label.includes(`(${targetTask},`));
   if (prevM && [...mSel.options].some((o) => o.value === prevM)) mSel.value = prevM;
+  else if (match) mSel.value = match.value;
   else if (ckptOpts.length) mSel.value = ckptOpts[0].value;
 
   fillSelect("pl-ckpt", ckptOpts, "Train a model in Step 2 first");
@@ -173,7 +177,7 @@ async function renderResults() {
     const layer = document.getElementById("seg-layer").value;
     await drawOnCanvas("c-seg", p.image_png, p[layer] || p.cgbpe_png, 0.58);
   } else {
-    await drawOnCanvas("c-seg", p.image_png, p.entropy_png, 0.65);
+    await drawOnCanvas("c-seg", p.enhanced_png || p.image_png, null);
   }
 
   // Metrics table
@@ -221,19 +225,6 @@ async function analyzeCurrent() {
   const cid = document.getElementById("sample-case").value;
   if (!cid) return;
   const sliceIdx = ds === "segthy" ? Number(document.getElementById("slice-slider").value) : -1;
-
-  if (ds === "ar_plaqsegm1") {
-    const prev = await api(`/api/case_preview?dataset=ar_plaqsegm1&case_id=${encodeURIComponent(cid)}`);
-    state.sampleMeta = prev;
-    state.result = await api("/api/upload_infer", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filename: cid, data_b64: prev.image_png, checkpoint: ckpt }),
-    });
-    state.result.panels.gt_png = prev.mask_png;
-    await renderResults();
-    return;
-  }
 
   const [prev, inf] = await Promise.all([
     api(`/api/case_preview?dataset=${encodeURIComponent(ds)}&case_id=${encodeURIComponent(cid)}&slice_idx=${sliceIdx}`),
@@ -386,6 +377,9 @@ dz.addEventListener("drop", (e) => {
 document.getElementById("sample-dataset").addEventListener("change", async () => {
   state.uploadedFile = null;
   document.getElementById("file-chosen").classList.add("hidden");
+  const ds = document.getElementById("sample-dataset").value;
+  const match = (state.overview?.checkpoints || []).find((c) => c.task === ds);
+  if (match) document.getElementById("model-ckpt").value = match.path;
   await loadSampleDropdown();
   await analyzeCurrent();
 });
